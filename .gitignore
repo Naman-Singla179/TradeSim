@@ -2,6 +2,9 @@
 bin/
 *.class
 
+# Local database credentials (keep real password out of Git)
+db.properties
+
 # Package Files
 *.jar
 *.war
