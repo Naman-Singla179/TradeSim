@@ -16,55 +16,61 @@ public class OrderBook {
         this.sellOrders = new PriorityQueue<>();
     }
 
-    public void addOrder(Order order) {
+    public synchronized void addOrder(Order order) {
         if (order instanceof BuyOrder) {
             buyOrders.add((BuyOrder) order);
         } else if (order instanceof SellOrder) {
             sellOrders.add((SellOrder) order);
         } else {
-            throw new IllegalArgumentException("Unknown order type: " + (order == null ? "null" : order.getClass().getName()));
+            throw new IllegalArgumentException(
+                "Unknown order type: " + (order == null ? "null" : order.getClass().getName())
+            );
         }
     }
 
-    public BuyOrder peekBestBid() {
+    public synchronized BuyOrder peekBestBid() {
         return buyOrders.peek();
     }
 
-    public SellOrder peekBestAsk() {
+    public synchronized SellOrder peekBestAsk() {
         return sellOrders.peek();
     }
 
-    public BuyOrder pollBestBid() {
+    public synchronized BuyOrder pollBestBid() {
         return buyOrders.poll();
     }
 
-    public SellOrder pollBestAsk() {
+    public synchronized SellOrder pollBestAsk() {
         return sellOrders.poll();
     }
 
-    public Order findOrder(String orderId) {
+    public synchronized Order findOrder(String orderId) {
         if (orderId == null) return null;
-        for (BuyOrder b : buyOrders) if (b.getOrderId().equals(orderId)) return b;
-        for (SellOrder s : sellOrders) if (s.getOrderId().equals(orderId)) return s;
+        for (BuyOrder b : buyOrders) {
+            if (b.getOrderId().equals(orderId)) return b;
+        }
+        for (SellOrder s : sellOrders) {
+            if (s.getOrderId().equals(orderId)) return s;
+        }
         return null;
     }
 
-    public boolean cancelOrder(String orderId) {
+    public synchronized boolean cancelOrder(String orderId) {
         Order order = findOrder(orderId);
-        if (order != null) {
+        if (order != null && !order.isClosed()) {
             order.cancel();
             return buyOrders.remove(order) || sellOrders.remove(order);
         }
         return false;
     }
 
-    public List<BuyOrder> getAllBids() {
+    public synchronized List<BuyOrder> getAllBids() {
         List<BuyOrder> copy = new ArrayList<>(buyOrders);
         Collections.sort(copy);
         return copy;
     }
 
-    public List<SellOrder> getAllAsks() {
+    public synchronized List<SellOrder> getAllAsks() {
         List<SellOrder> copy = new ArrayList<>(sellOrders);
         Collections.sort(copy);
         return copy;
@@ -80,11 +86,11 @@ public class OrderBook {
         return new ArrayList<>(copy.subList(0, Math.min(depth, copy.size())));
     }
 
-    public int getBuyOrderCount() {
+    public synchronized int getBuyOrderCount() {
         return buyOrders.size();
     }
 
-    public int getSellOrderCount() {
+    public synchronized int getSellOrderCount() {
         return sellOrders.size();
     }
 
@@ -92,6 +98,6 @@ public class OrderBook {
 
     @Override
     public String toString() {
-        return String.format("OrderBook[%s | Bids: %d | Asks: %d]", ticker, buyOrders.size(), sellOrders.size());
+        return String.format("OrderBook[%s | Bids: %d | Asks: %d]", ticker, getBuyOrderCount(), getSellOrderCount());
     }
 }
