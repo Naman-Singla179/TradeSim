@@ -26,36 +26,32 @@ public class StockDAO {
             throw new DatabaseException("Failed to check stocks count: " + e.getMessage(), e);
         }
 
-        List<Stock> nifty50 = createDefaultNifty50Catalog();
-        String insertSql = "INSERT IGNORE INTO stocks " +
+        final List<Stock> nifty50 = createDefaultNifty50Catalog();
+        final String insertSql = "INSERT IGNORE INTO stocks " +
             "(ticker, company_name, exchange, sector, base_price, current_price, day_high, day_low, volume, volatility) " +
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-        try (Connection conn = DatabaseManager.getConnection()) {
-            conn.setAutoCommit(false);
-            try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
-                for (Stock s : nifty50) {
-                    ps.setString(1, s.getTicker());
-                    ps.setString(2, s.getCompanyName());
-                    ps.setString(3, s.getExchange());
-                    ps.setString(4, s.getSector());
-                    ps.setDouble(5, s.getBasePrice());
-                    ps.setDouble(6, s.getCurrentPrice());
-                    ps.setDouble(7, s.getDayHigh());
-                    ps.setDouble(8, s.getDayLow());
-                    ps.setLong(9, s.getVolume());
-                    ps.setDouble(10, s.getVolatility());
-                    ps.addBatch();
+        DatabaseManager.executeInTransaction(new DatabaseManager.SqlTransaction() {
+            @Override
+            public void execute(Connection conn) throws SQLException {
+                try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
+                    for (Stock s : nifty50) {
+                        ps.setString(1, s.getTicker());
+                        ps.setString(2, s.getCompanyName());
+                        ps.setString(3, s.getExchange());
+                        ps.setString(4, s.getSector());
+                        ps.setDouble(5, s.getBasePrice());
+                        ps.setDouble(6, s.getCurrentPrice());
+                        ps.setDouble(7, s.getDayHigh());
+                        ps.setDouble(8, s.getDayLow());
+                        ps.setLong(9, s.getVolume());
+                        ps.setDouble(10, s.getVolatility());
+                        ps.addBatch();
+                    }
+                    ps.executeBatch();
                 }
-                ps.executeBatch();
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
             }
-        } catch (SQLException e) {
-            throw new DatabaseException("Failed to seed NIFTY 50 stocks: " + e.getMessage(), e);
-        }
+        }, "Failed to seed NIFTY 50 stocks");
     }
 
     public List<Stock> loadAllStocks() {
@@ -98,24 +94,20 @@ public class StockDAO {
         }
     }
 
-    public void updateAllQuotes(Collection<Stock> stocks) {
+    public void updateAllQuotes(final Collection<Stock> stocks) {
         if (stocks == null || stocks.isEmpty()) return;
-        try (Connection conn = DatabaseManager.getConnection()) {
-            conn.setAutoCommit(false);
-            try (PreparedStatement ps = conn.prepareStatement(QUOTE_UPDATE_SQL)) {
-                for (Stock s : stocks) {
-                    bindQuoteUpdate(ps, s);
-                    ps.addBatch();
+        DatabaseManager.executeInTransaction(new DatabaseManager.SqlTransaction() {
+            @Override
+            public void execute(Connection conn) throws SQLException {
+                try (PreparedStatement ps = conn.prepareStatement(QUOTE_UPDATE_SQL)) {
+                    for (Stock s : stocks) {
+                        bindQuoteUpdate(ps, s);
+                        ps.addBatch();
+                    }
+                    ps.executeBatch();
                 }
-                ps.executeBatch();
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
             }
-        } catch (SQLException e) {
-            throw new DatabaseException("Failed to batch-update stock quotes: " + e.getMessage(), e);
-        }
+        }, "Failed to batch-update stock quotes");
     }
 
     private void bindQuoteUpdate(PreparedStatement ps, Stock s) throws SQLException {

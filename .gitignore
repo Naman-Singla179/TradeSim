@@ -1,5 +1,6 @@
 # Compiled class files
 bin/
+bin_test/
 *.class
 
 # Local database credentials (keep real password out of Git)

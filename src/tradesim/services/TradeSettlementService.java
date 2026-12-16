@@ -5,7 +5,6 @@ import tradesim.dao.OrderDAO;
 import tradesim.dao.PortfolioDAO;
 import tradesim.dao.TransactionDAO;
 import tradesim.dao.UserDAO;
-import tradesim.exceptions.DatabaseException;
 import tradesim.exceptions.InsufficientFundsException;
 import tradesim.exceptions.InsufficientSharesException;
 import tradesim.exceptions.UserNotFoundException;
@@ -222,12 +221,12 @@ public class TradeSettlementService {
         }
     }
 
-    private void persistSettlementAtomically(User buyer, User seller,
-                                             PortfolioHolding buyerHolding, PortfolioHolding sellerHolding,
-                                             Order buyOrder, Order sellOrder, TransactionReceipt receipt) {
-        try (Connection conn = DatabaseManager.getConnection()) {
-            conn.setAutoCommit(false);
-            try {
+    private void persistSettlementAtomically(final User buyer, final User seller,
+                                             final PortfolioHolding buyerHolding, final PortfolioHolding sellerHolding,
+                                             final Order buyOrder, final Order sellOrder, final TransactionReceipt receipt) {
+        DatabaseManager.executeInTransaction(new DatabaseManager.SqlTransaction() {
+            @Override
+            public void execute(Connection conn) throws SQLException {
                 userDAO.updateBalances(conn, buyer);
                 userDAO.updateBalances(conn, seller);
                 portfolioDAO.upsertHolding(conn, buyer.getUserId(), buyerHolding);
@@ -235,14 +234,8 @@ public class TradeSettlementService {
                 orderDAO.updateOrderState(conn, buyOrder);
                 orderDAO.updateOrderState(conn, sellOrder);
                 transactionDAO.insertReceipt(conn, receipt);
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
             }
-        } catch (SQLException e) {
-            throw new DatabaseException("Atomic JDBC trade settlement failed: " + e.getMessage(), e);
-        }
+        }, "Atomic JDBC trade settlement failed");
     }
 
     public List<TransactionReceipt> getTransactionLedger() {

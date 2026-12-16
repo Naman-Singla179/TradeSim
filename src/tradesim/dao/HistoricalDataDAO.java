@@ -31,36 +31,32 @@ public class HistoricalDataDAO {
             throw new DatabaseException("Failed to check historical data count: " + e.getMessage(), e);
         }
 
-        List<Date> tradingDates = generatePastTradingDays(90);
-        String insertSql = "INSERT IGNORE INTO nse_historical_data " +
+        final List<Date> tradingDates = generatePastTradingDays(90);
+        final String insertSql = "INSERT IGNORE INTO nse_historical_data " +
             "(ticker, trade_date, open_price, high_price, low_price, close_price, volume) VALUES (?, ?, ?, ?, ?, ?, ?)";
 
-        try (Connection conn = DatabaseManager.getConnection()) {
-            conn.setAutoCommit(false);
-            try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
-                for (int sIdx = 0; sIdx < stocks.size(); sIdx++) {
-                    Stock s = stocks.get(sIdx);
-                    List<HistoricalCandle> candles = buildReferenceSeries(s, tradingDates, sIdx);
-                    for (HistoricalCandle c : candles) {
-                        ps.setString(1, c.getTicker());
-                        ps.setDate(2, c.getTradeDate());
-                        ps.setDouble(3, c.getOpenPrice());
-                        ps.setDouble(4, c.getHighPrice());
-                        ps.setDouble(5, c.getLowPrice());
-                        ps.setDouble(6, c.getClosePrice());
-                        ps.setLong(7, c.getVolume());
-                        ps.addBatch();
+        DatabaseManager.executeInTransaction(new DatabaseManager.SqlTransaction() {
+            @Override
+            public void execute(Connection conn) throws SQLException {
+                try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
+                    for (int sIdx = 0; sIdx < stocks.size(); sIdx++) {
+                        Stock s = stocks.get(sIdx);
+                        List<HistoricalCandle> candles = buildReferenceSeries(s, tradingDates, sIdx);
+                        for (HistoricalCandle c : candles) {
+                            ps.setString(1, c.getTicker());
+                            ps.setDate(2, c.getTradeDate());
+                            ps.setDouble(3, c.getOpenPrice());
+                            ps.setDouble(4, c.getHighPrice());
+                            ps.setDouble(5, c.getLowPrice());
+                            ps.setDouble(6, c.getClosePrice());
+                            ps.setLong(7, c.getVolume());
+                            ps.addBatch();
+                        }
+                        ps.executeBatch();
                     }
-                    ps.executeBatch();
                 }
-                conn.commit();
-            } catch (SQLException e) {
-                conn.rollback();
-                throw e;
             }
-        } catch (SQLException e) {
-            throw new DatabaseException("Failed to seed NSE reference history: " + e.getMessage(), e);
-        }
+        }, "Failed to seed NSE reference history");
     }
 
     private List<Date> generatePastTradingDays(int count) {
@@ -75,17 +71,12 @@ public class HistoricalDataDAO {
         while (dates.size() < count) {
             int dow = cal.get(Calendar.DAY_OF_WEEK);
             if (dow != Calendar.SATURDAY && dow != Calendar.SUNDAY) {
-                dates.add(toSqlDate(cal));
+                dates.add(DatabaseManager.toSqlDate(cal));
             }
             cal.add(Calendar.DAY_OF_MONTH, -1);
         }
         Collections.reverse(dates);
         return dates;
-    }
-
-    private Date toSqlDate(Calendar cal) {
-        return Date.valueOf(String.format("%04d-%02d-%02d",
-            cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH)));
     }
 
     private List<HistoricalCandle> buildReferenceSeries(Stock stock, List<Date> dates, int seedIdx) {

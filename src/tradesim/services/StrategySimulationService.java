@@ -1,5 +1,6 @@
 package tradesim.services;
 
+import tradesim.config.DatabaseManager;
 import tradesim.dao.HistoricalDataDAO;
 import tradesim.exceptions.DatabaseException;
 import tradesim.models.*;
@@ -8,7 +9,6 @@ import tradesim.strategy.TradingStrategy;
 
 import java.sql.Date;
 import java.util.ArrayList;
-import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -46,7 +46,7 @@ public class StrategySimulationService {
         }
 
         List<String> uniqueTickers = deduplicateTickers(tickers);
-        Date queryFrom = addDays(fromDate, -120);
+        Date queryFrom = DatabaseManager.addDays(fromDate, -120);
 
         Map<String, List<HistoricalCandle>> seriesMap = new LinkedHashMap<String, List<HistoricalCandle>>();
         Map<String, Map<String, Integer>> dateIndexMap = new HashMap<String, Map<String, Integer>>();
@@ -126,7 +126,7 @@ public class StrategySimulationService {
         final Map<String, List<HistoricalCandle>> seriesMap = new LinkedHashMap<String, List<HistoricalCandle>>();
         final Map<String, Double> latestPrice = new LinkedHashMap<String, Double>();
         Map<String, Double> initialRefPrice = new LinkedHashMap<String, Double>();
-        Date todaySql = addDays(new Date(System.currentTimeMillis()), 0);
+        Date todaySql = DatabaseManager.addDays(new Date(System.currentTimeMillis()), 0);
 
         loadLiveWarmUp(uniqueTickers, marketQuotes, todaySql, seriesMap, latestPrice, initialRefPrice);
 
@@ -143,7 +143,7 @@ public class StrategySimulationService {
 
             for (int tick = 1; tick <= totalTicks; tick++) {
                 String tickLabel = String.format("Tick %02d", tick);
-                Date tickDate = addDays(todaySql, tick);
+                Date tickDate = DatabaseManager.addDays(todaySql, tick);
 
                 boolean anyTrade = false;
                 for (String ticker : uniqueTickers) {
@@ -226,20 +226,23 @@ public class StrategySimulationService {
         String joinedTickers = joinTickers(tickers);
         long now = System.currentTimeMillis();
 
-        SimulationReport report = createReport(
-                "SIM-" + nextReportNumber(), session, mode, joinedTickers,
-                strategy, periodLabel, finalNetWorth, returnPct, buyHoldPct, now);
-        try {
-            historicalDataDAO.saveSimulationReport(report);
-        } catch (DatabaseException firstEx) {
+        SimulationReport report = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            report = createReport(
+                    "SIM-" + nextReportNumber(), session, mode, joinedTickers,
+                    strategy, periodLabel, finalNetWorth, returnPct, buyHoldPct, now);
             try {
-                syncReportCounter(historicalDataDAO.getMaxNumericReportId());
-                report = createReport(
-                        "SIM-" + nextReportNumber(), session, mode, joinedTickers,
-                        strategy, periodLabel, finalNetWorth, returnPct, buyHoldPct, now);
                 historicalDataDAO.saveSimulationReport(report);
-            } catch (RuntimeException retryEx) {
-                System.err.println("[!] Warning: Could not save simulation report to MySQL: " + retryEx.getMessage());
+                break;
+            } catch (DatabaseException ex) {
+                if (attempt == 0) {
+                    syncReportCounter(historicalDataDAO.getMaxNumericReportId());
+                } else {
+                    System.err.println("[!] Warning: Could not save simulation report to MySQL: " + ex.getMessage());
+                }
+            } catch (RuntimeException ex) {
+                System.err.println("[!] Warning: Could not save simulation report to MySQL: " + ex.getMessage());
+                break;
             }
         }
         return report;
@@ -333,19 +336,6 @@ public class StrategySimulationService {
             return "NIFTY BASKET (" + tickers.size() + " stocks)";
         }
         return sb.toString();
-    }
-
-    private static Date addDays(Date base, int deltaDays) {
-        Calendar cal = Calendar.getInstance();
-        cal.setTime(base);
-        if (deltaDays != 0)
-            cal.add(Calendar.DAY_OF_MONTH, deltaDays);
-        return toSqlDate(cal);
-    }
-
-    private static Date toSqlDate(Calendar cal) {
-        return Date.valueOf(String.format("%04d-%02d-%02d",
-                cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH)));
     }
 
     private static class SimulationSession {

@@ -1,370 +1,394 @@
 package tradesim;
 
+import tradesim.concurrency.*;
+import tradesim.config.DatabaseManager;
+import tradesim.dao.*;
 import tradesim.exceptions.*;
 import tradesim.models.*;
 import tradesim.services.*;
+import tradesim.ui.*;
 
 import java.util.*;
 
 public class Main {
-    private static int orderCounter = 100;
+    private static final String[] BOT_NAMES = {"Bot-Alpha", "Bot-Beta", "Bot-Gamma"};
+
+    private final ConsolePrompt prompt;
+    private final UserDAO userDAO = new UserDAO();
+    private final StockDAO stockDAO = new StockDAO();
+    private final PortfolioDAO portfolioDAO = new PortfolioDAO();
+    private final OrderDAO orderDAO = new OrderDAO();
+    private final TransactionDAO transactionDAO = new TransactionDAO();
+    private final HistoricalDataDAO historicalDataDAO = new HistoricalDataDAO();
+
+    private final OrderBookManager bookManager = new OrderBookManager();
+    private final TradeSettlementService settlementService = new TradeSettlementService();
+    private final OrderMatchingEngine matchingEngine = new OrderMatchingEngine(bookManager, settlementService);
+    private final PortfolioValuationService valuationService = new PortfolioValuationService();
+    private final AuthService authService = new AuthService(userDAO, portfolioDAO, settlementService);
+    private final StrategySimulationService simulationService = new StrategySimulationService(historicalDataDAO);
+    private final NotificationHub notificationHub = new NotificationHub();
+    private final Map<String, Stock> marketQuotes = Collections.synchronizedMap(new HashMap<String, Stock>());
+
+    private StopLossMonitorTask stopLossMonitor;
+    private EngineCoordinator engineCoordinator;
+    private MarketConsole marketConsole;
+    private OrderConsole orderConsole;
+    private StrategyConsole strategyConsole;
+
+    private Main(Scanner scanner) {
+        this.prompt = new ConsolePrompt(scanner);
+    }
 
     public static void main(String[] args) {
         try (Scanner scanner = new Scanner(System.in)) {
-            runInteractiveConsole(scanner);
+            new Main(scanner).run();
         }
     }
 
-    private static void runInteractiveConsole(Scanner scanner) {
-        OrderBookManager bookManager = new OrderBookManager();
-        TradeSettlementService settlementService = new TradeSettlementService();
-        OrderMatchingEngine matchingEngine = new OrderMatchingEngine(bookManager, settlementService);
-        PortfolioValuationService valuationService = new PortfolioValuationService();
+    private void run() {
+        ConsolePrompt.printLines(
+            "================================================================================",
+            "        TRADESIM v2.0 - NIFTY 50 PAPER TRADING & STRATEGY SIMULATOR",
+            "================================================================================"
+        );
+        if (!ensureDatabaseConnected()) {
+            System.out.println("Exiting TradeSim.");
+            return;
+        }
 
-        Map<String, Stock> marketQuotes = new HashMap<>();
-        registerStock(bookManager, marketQuotes, new Stock("RELIANCE", "Reliance Industries Ltd", "NSE", 2900.00));
-        registerStock(bookManager, marketQuotes, new Stock("TCS", "Tata Consultancy Services Ltd", "NSE", 3800.00));
-        registerStock(bookManager, marketQuotes, new Stock("INFY", "Infosys Ltd", "NSE", 1500.00));
-        registerStock(bookManager, marketQuotes, new Stock("HDFCBANK", "HDFC Bank Ltd", "NSE", 1650.00));
-        registerStock(bookManager, marketQuotes, new Stock("TATAMOTORS", "Tata Motors Ltd", "NSE", 980.00));
+        List<User> botUsers = bootstrapDataAndEngine();
+        marketConsole = new MarketConsole(prompt, marketQuotes, bookManager, valuationService, notificationHub);
+        orderConsole = new OrderConsole(prompt, marketQuotes, bookManager, matchingEngine, stopLossMonitor, orderDAO);
+        strategyConsole = new StrategyConsole(prompt, marketQuotes, historicalDataDAO, simulationService);
 
-        User marketDesk = new User("USR-MARKET", "Market Liquidity Desk", 10000000.00);
-        Portfolio marketPort = new Portfolio(marketDesk.getUserId());
-        marketPort.recordBuy("RELIANCE", 1000, 2900.00);
-        marketPort.recordBuy("TCS", 1000, 3800.00);
-        marketPort.recordBuy("INFY", 1000, 1500.00);
-        marketPort.recordBuy("HDFCBANK", 1000, 1650.00);
-        marketPort.recordBuy("TATAMOTORS", 1000, 980.00);
-        settlementService.registerUser(marketDesk, marketPort);
+        engineCoordinator = new EngineCoordinator(
+            botUsers, marketQuotes, bookManager, matchingEngine,
+            settlementService, stockDAO, stopLossMonitor, notificationHub
+        );
+        engineCoordinator.start();
+        System.out.printf("  [Engine] Market Ticker, Stop-Loss Monitor, Event Dispatcher & 3 Bots ACTIVE (%d daemon threads)%n%n",
+            engineCoordinator.getActiveThreadCount());
 
-        User alice = new User("USR-ALICE", "Alice", 200000.00);
-        Portfolio alicePort = new Portfolio(alice.getUserId());
-        settlementService.registerUser(alice, alicePort);
+        try {
+            runAuthLoop();
+        } finally {
+            engineCoordinator.shutdown();
+        }
+    }
 
-        User bob = new User("USR-BOB", "Bob", 100000.00);
-        Portfolio bobPort = new Portfolio(bob.getUserId());
-        bobPort.recordBuy("RELIANCE", 50, 2800.00);
-        bobPort.recordBuy("TCS", 25, 3700.00);
-        settlementService.registerUser(bob, bobPort);
+    private boolean ensureDatabaseConnected() {
+        try {
+            DatabaseManager.initializeSchema();
+            return true;
+        } catch (DatabaseException ex) {
+            System.out.println("  [!] MySQL connection error: " + ex.getMessage());
+            System.out.println("  Please enter your local MySQL credentials to connect & initialize 'tradesim':");
+        }
 
-        seedInitialMarketLiquidity(matchingEngine, marketDesk.getUserId());
+        while (true) {
+            String url = prompt.readTextOrDefault("  MySQL JDBC URL [Enter for default]: ", DatabaseManager.getJdbcUrl());
+            if (url == null) return false;
 
-        User activeUser = alice;
-        Portfolio activePortfolio = alicePort;
+            String user = prompt.readTextOrDefault("  MySQL Username [Enter for '" + DatabaseManager.getUsername() + "']: ", DatabaseManager.getUsername());
+            if (user == null) return false;
 
-        System.out.println("================================================================================");
-        System.out.println("            WELCOME TO TRADESIM - ALGORITHMIC STOCK PAPER TRADING               ");
-        System.out.println("================================================================================");
-        System.out.println("  Welcome, Trader! You are connected to the Live Market Simulator.");
-        System.out.println("  Practice trading equities in real-time, view Level-2 Market Depth,");
-        System.out.println("  manage your portfolio, and explore automated order book matching.");
-        System.out.println("================================================================================\n");
+            String pass = prompt.readRawLine("  MySQL Password (or type 'EXIT' to quit): ");
+            if (pass == null || "EXIT".equalsIgnoreCase(pass.trim())) return false;
 
-        boolean running = true;
-        while (running) {
-            System.out.println("--------------------------------------------------------------------------------");
-            System.out.printf("  Current Trader : %s [%s] | Cash: Rs. %,.2f%n",
-                activeUser.getUsername(), activeUser.getUserId(), activeUser.getCashBalance());
-            System.out.println("--------------------------------------------------------------------------------");
-            System.out.println("  MAIN MENU:");
-            System.out.println("   1. View Market Watch (Live Stock Quotes)");
-            System.out.println("   2. View Order Book Depth (Level-2 LOB Bids & Asks)");
-            System.out.println("   3. Place BUY Limit Order");
-            System.out.println("   4. Place SELL Limit Order");
-            System.out.println("   5. View My Portfolio & Live Valuation (Dynamic P&L)");
-            System.out.println("   6. View Audit Transaction Ledger (Settled Trades)");
-            System.out.println("   7. Switch Active Trader (Alice / Bob)");
-            System.out.println("   8. Simulate Market Price Movement (Intraday Tick)");
-            System.out.println("   0. Exit System");
-            System.out.println("--------------------------------------------------------------------------------");
-            System.out.print("Select an option [0-8]: ");
+            String saveChoice = prompt.readText("  Save to db.properties? [Y/n]: ");
+            if (saveChoice == null) return false;
+            boolean save = saveChoice.isEmpty() || saveChoice.equalsIgnoreCase("Y");
 
-            if (!scanner.hasNextLine()) break;
-            String choice = scanner.nextLine().trim();
+            try {
+                DatabaseManager.connectAndInitialize(url, user, pass, save);
+                System.out.println("  [MySQL] Connected and schema initialized successfully!");
+                return true;
+            } catch (DatabaseException retryEx) {
+                System.out.println("  [!] Connection failed: " + retryEx.getMessage() + "\n");
+            }
+        }
+    }
+
+    private List<User> bootstrapDataAndEngine() {
+        settlementService.enablePersistence(userDAO, portfolioDAO, orderDAO, transactionDAO);
+        System.out.println("  [MySQL] Initializing NIFTY 50 stocks and NSE historical reference...");
+
+        stockDAO.seedNifty50IfEmpty();
+        List<Stock> allStocks = stockDAO.loadAllStocks();
+        for (Stock s : allStocks) {
+            marketQuotes.put(s.getTicker(), s);
+            bookManager.registerStock(s.getTicker());
+        }
+        historicalDataDAO.seedNseReferenceHistoryIfEmpty(allStocks);
+
+        Map<String, Portfolio> portfolios = portfolioDAO.loadAllPortfolios();
+        for (User u : userDAO.loadAllUsers()) {
+            Portfolio p = portfolios.get(u.getUserId());
+            if (p == null) p = new Portfolio(u.getUserId());
+            settlementService.registerUser(u, p);
+        }
+        authService.syncUserCounter(userDAO.getMaxNumericUserId());
+        matchingEngine.syncOrderCounter(orderDAO.getMaxNumericOrderId());
+        settlementService.syncReceiptCounter(transactionDAO.getMaxNumericReceiptId());
+        simulationService.syncReportCounter(historicalDataDAO.getMaxNumericReportId());
+        settlementService.loadExistingReceipts(transactionDAO.loadAllReceipts());
+
+        stopLossMonitor = new StopLossMonitorTask(marketQuotes, matchingEngine, orderDAO, notificationHub, true);
+        matchingEngine.configureRuntime(marketQuotes, orderDAO, userDAO, portfolioDAO, stockDAO, stopLossMonitor, notificationHub);
+
+        User marketDesk = ensureSystemTrader("USR-MARKET", "Market Liquidity Desk", 100_000_000.00, false, allStocks);
+        List<User> botUsers = new ArrayList<User>();
+        for (int i = 0; i < BOT_NAMES.length; i++) {
+            botUsers.add(ensureSystemTrader("USR-BOT-" + (i + 1), BOT_NAMES[i], 50_000_000.00, true, allStocks));
+        }
+
+        List<Order> openOrders = orderDAO.loadOpenOrders();
+        for (Order o : openOrders) {
+            if (o instanceof StopLossOrder) {
+                stopLossMonitor.registerStopOrder((StopLossOrder) o);
+            } else if (o.getExecutionType() == OrderExecutionType.LIMIT && bookManager.hasStock(o.getTicker())) {
+                bookManager.addOrder(o);
+            } else {
+                matchingEngine.cancelUserOrder(o.getUserId(), o.getTicker(), o.getOrderId());
+            }
+        }
+        seedInitialLiquidityIfEmpty(allStocks, marketDesk);
+
+        System.out.printf("  [MySQL] Loaded %d NIFTY stocks, %d users, %d open orders, %d historical trades.%n",
+            allStocks.size(), settlementService.getAllUsers().size(),
+            openOrders.size(), settlementService.getTransactionLedger().size());
+        return botUsers;
+    }
+
+    private User ensureSystemTrader(String userId, String username, double deposit, boolean isBot, List<Stock> stocks) {
+        User u = authService.createSystemUserIfMissing(userId, username, deposit, isBot);
+        Portfolio p = settlementService.getPortfolio(u.getUserId());
+        boolean changed = false;
+        for (Stock s : stocks) {
+            if (p.getHolding(s.getTicker()) == null) {
+                p.recordBuy(s.getTicker(), 2000, s.getBasePrice());
+                portfolioDAO.upsertHolding(u.getUserId(), p.getHolding(s.getTicker()));
+                changed = true;
+            }
+        }
+        if (changed) userDAO.updateBalances(u);
+        return u;
+    }
+
+    private void seedInitialLiquidityIfEmpty(List<Stock> stocks, User marketDesk) {
+        for (Stock s : stocks) {
+            OrderBook book = bookManager.getOrderBook(s.getTicker());
+            if (book.getBuyOrderCount() > 0 || book.getSellOrderCount() > 0) continue;
+
+            double ref = s.getCurrentPrice();
+            try {
+                double askPrice = Stock.roundToTick(ref * 1.002);
+                double bidPrice = Math.max(1.0, Stock.roundToTick(ref * 0.998));
+                Order seedAsk = new SellOrder(matchingEngine.nextOrderId(OrderType.SELL),
+                    marketDesk.getUserId(), s.getTicker(), OrderExecutionType.LIMIT, 50, askPrice);
+                Order seedBid = new BuyOrder(matchingEngine.nextOrderId(OrderType.BUY),
+                    marketDesk.getUserId(), s.getTicker(), OrderExecutionType.LIMIT, 50, bidPrice);
+                matchingEngine.submitOrder(seedAsk);
+                matchingEngine.submitOrder(seedBid);
+            } catch (TradeSimException ignored) {
+            }
+        }
+    }
+
+    private void runAuthLoop() {
+        while (true) {
+            ConsolePrompt.printLines(
+                "--------------------------------------------------------------------------------",
+                "  START / AUTH MENU:",
+                "   1. Login to Trader Account",
+                "   2. Register New Trader Account",
+                "   0. Exit System",
+                "--------------------------------------------------------------------------------"
+            );
+            String choice = prompt.readText("Select [0-2]: ");
+            if (choice == null) return;
+
+            if ("1".equals(choice)) {
+                if (!handleAuth(true)) return;
+            } else if ("2".equals(choice)) {
+                if (!handleAuth(false)) return;
+            } else if ("0".equals(choice)) {
+                System.out.println("\nShutting down TradeSim safely. Happy Trading!");
+                return;
+            } else {
+                System.out.println("[!] Invalid option '" + choice + "'. Choose 0, 1, or 2.");
+            }
+        }
+    }
+
+    private boolean handleAuth(boolean isLogin) {
+        String uname = prompt.readText(isLogin ? "Username: " : "Choose Username (min 3 chars): ");
+        if (uname == null) return false;
+        String pwd = prompt.readRawLine(isLogin ? "Password: " : "Choose Password (min 4 chars): ");
+        if (pwd == null) return false;
+
+        try {
+            User user;
+            if (isLogin) {
+                user = authService.login(uname, pwd);
+                System.out.printf("%nWelcome back, %s! Cash Balance: Rs. %,.2f%n", user.getUsername(), user.getCashBalance());
+            } else {
+                double deposit = prompt.readDouble("Initial Virtual Paper Capital (Rs.) [Default: 500000]: ", 500000.0);
+                if (deposit < 0.0) {
+                    System.out.println("[!] Initial deposit cannot be negative.");
+                    return true;
+                }
+                user = authService.register(uname, pwd, deposit);
+                System.out.printf("%nAccount created! Trader: %s [%s] | Cash: Rs. %,.2f%n",
+                    user.getUsername(), user.getUserId(), user.getCashBalance());
+            }
+            runMainMenu(user);
+        } catch (AuthenticationException | DatabaseException e) {
+            String prefix = isLogin ? "[!] Login failed: " : "[!] Registration failed: ";
+            System.out.println(prefix + e.getMessage());
+        } catch (TradeSimException e) {
+            System.out.println("[!] Error: " + e.getMessage());
+        }
+        return true;
+    }
+
+    private void runMainMenu(User user) {
+        while (true) {
+            Portfolio portfolio = settlementService.getPortfolio(user.getUserId());
+            printMainHeader(user);
+            String choice = prompt.readText("Select [0-10]: ");
+            if (choice == null) break;
 
             switch (choice) {
-                case "1":
-                    handleMarketWatch(marketQuotes, bookManager);
-                    break;
-                case "2":
-                    handleMarketDepth(scanner, bookManager, marketQuotes);
-                    break;
-                case "3":
-                    handlePlaceOrder(scanner, activeUser, activePortfolio, OrderType.BUY, bookManager, matchingEngine, marketQuotes);
-                    break;
-                case "4":
-                    handlePlaceOrder(scanner, activeUser, activePortfolio, OrderType.SELL, bookManager, matchingEngine, marketQuotes);
-                    break;
-                case "5":
-                    System.out.println("\n" + valuationService.generateValuationReport(activeUser, activePortfolio, marketQuotes));
-                    break;
-                case "6":
-                    handleAuditLedger(settlementService);
-                    break;
-                case "7":
-                    activeUser = handleSwitchUser(scanner, settlementService, activeUser);
-                    activePortfolio = settlementService.getPortfolio(activeUser.getUserId());
-                    break;
-                case "8":
-                    handlePriceTick(scanner, marketQuotes);
-                    break;
-                case "0":
-                    running = false;
-                    System.out.println("\nThank you for using TradeSim Paper Trading System. Happy Trading!");
-                    break;
-                default:
-                    System.out.println("\n[!] Invalid selection: '" + choice + "'. Please choose an option from 0 to 8.");
+                case "1": marketConsole.showMarketWatchMenu(); break;
+                case "2": marketConsole.showMarketDepth(); break;
+                case "3": orderConsole.placeDeliveryOrder(user, portfolio); break;
+                case "4": orderConsole.showOpenOrdersMenu(user); break;
+                case "5": System.out.println("\n" + valuationService.generateValuationReport(user, portfolio, marketQuotes)); break;
+                case "6": handleLedgerMenu(user); break;
+                case "7": strategyConsole.showSimulatorMenu(user); break;
+                case "8": marketConsole.showLiveFeed(); break;
+                case "9": handleAccountMenu(user, portfolio); break;
+                case "10": handleEngineControls(); break;
+                case "0": System.out.println("Logged out of " + user.getUsername() + "."); return;
+                default: System.out.println("[!] Invalid option '" + choice + "'. Select 0 to 10.");
             }
-            System.out.println();
         }
     }
 
-    private static void registerStock(OrderBookManager bookManager, Map<String, Stock> quotes, Stock stock) {
-        quotes.put(stock.getTicker(), stock);
-        bookManager.registerStock(stock.getTicker());
+    private void printMainHeader(User user) {
+        List<String> alerts = notificationHub.drainUserAlerts(user.getUserId());
+        System.out.println("\n================================================================================");
+        System.out.printf("  Trader: %s [%s] | Available: Rs. %,.2f | Reserved: Rs. %,.2f%n",
+            user.getUsername(), user.getUserId(), user.getCashBalance(), user.getReservedCash());
+        System.out.printf("  Engine: Ticker=%s | Bots=%s | Product=DELIVERY (CNC)%n",
+            engineCoordinator.isTickerPaused() ? "PAUSED" : "LIVE",
+            engineCoordinator.isBotsPaused() ? "PAUSED" : "ACTIVE");
+
+        if (!alerts.isEmpty()) {
+            System.out.println("  --- Background Alerts ---");
+            for (String alert : alerts) System.out.println("  * " + alert);
+        }
+
+        ConsolePrompt.printLines(
+            "--------------------------------------------------------------------------------",
+            "  MAIN MENU:",
+            "   1. NIFTY 50 Market Watch (All 50 / Movers / Search / Sectors)",
+            "   2. View Level-2 Order Book Depth",
+            "   3. Place Delivery (CNC) Order (LIMIT / MARKET / STOP-LOSS)",
+            "   4. View & Cancel My Open Orders",
+            "   5. View My Portfolio & Live P&L Valuation",
+            "   6. Audit Transaction Ledger",
+            "   7. Strategy Simulator (NSE Historical Dates / Live Ticking Period)",
+            "   8. Watch Live Market & Bot Ticker Feed",
+            "   9. Account & Deposit Virtual Funds",
+            "  10. Engine Controls & Thread Lifecycle Monitor",
+            "   0. Logout (Back to Auth Screen)",
+            "================================================================================"
+        );
     }
 
-    private static void seedInitialMarketLiquidity(OrderMatchingEngine engine, String marketUserId) {
-        engine.submitOrder(new SellOrder("ORD-MKT-S1", marketUserId, "RELIANCE", 50, 2900.00));
-        engine.submitOrder(new BuyOrder("ORD-MKT-B1", marketUserId, "RELIANCE", 30, 2850.00));
+    private void handleLedgerMenu(User user) {
+        ConsolePrompt.printLines(
+            "\n--- AUDIT TRANSACTION LEDGER ---",
+            "  1. My Settled Trades",
+            "  2. Filter All Trades by Ticker",
+            "  3. Recent Market Trades (Last 20)",
+            "  0. Back"
+        );
+        String ch = prompt.readText("Choice [0-3]: ");
+        if (ch == null || "0".equals(ch)) return;
 
-        engine.submitOrder(new SellOrder("ORD-MKT-S2", marketUserId, "TCS", 30, 3800.00));
-        engine.submitOrder(new BuyOrder("ORD-MKT-B2", marketUserId, "TCS", 20, 3750.00));
-
-        engine.submitOrder(new SellOrder("ORD-MKT-S3", marketUserId, "INFY", 50, 1500.00));
-        engine.submitOrder(new BuyOrder("ORD-MKT-B3", marketUserId, "INFY", 30, 1480.00));
-
-        engine.submitOrder(new SellOrder("ORD-MKT-S4", marketUserId, "HDFCBANK", 50, 1650.00));
-        engine.submitOrder(new BuyOrder("ORD-MKT-B4", marketUserId, "HDFCBANK", 30, 1620.00));
-
-        engine.submitOrder(new SellOrder("ORD-MKT-S5", marketUserId, "TATAMOTORS", 50, 980.00));
-        engine.submitOrder(new BuyOrder("ORD-MKT-B5", marketUserId, "TATAMOTORS", 30, 960.00));
-    }
-
-    private static int promptInt(Scanner scanner, String prompt) {
-        System.out.print(prompt);
-        if (!scanner.hasNextLine()) return -1;
-        try {
-            return Integer.parseInt(scanner.nextLine().trim());
-        } catch (NumberFormatException e) {
-            return -1;
-        }
-    }
-    private static double promptDouble(Scanner scanner, String prompt, double defaultValue) {
-        System.out.print(prompt);
-        if (!scanner.hasNextLine()) return defaultValue;
-        String line = scanner.nextLine().trim();
-        if (line.isEmpty()) return defaultValue;
-        try {
-            return Double.parseDouble(line);
-        } catch (NumberFormatException e) {
-            return -1.0;
-        }
-    }
- 
-    private static void handleMarketWatch(Map<String, Stock> quotes, OrderBookManager bookManager) {
-        System.out.println("\n================================== MARKET WATCH ==================================");
-        System.out.printf("%-10s %-30s %-8s %-14s %-10s %-14s %-14s %-8s%n",
-            "Ticker", "Company Name", "Exchange", "Live Price", "Change %", "Day High", "Day Low", "Orders");
-        System.out.println("----------------------------------------------------------------------------------------------------------");
-        for (Stock s : quotes.values()) {
-            OrderBook book = bookManager.getOrderBook(s.getTicker());
-            System.out.printf("%-10s %-30s %-8s Rs. %,10.2f %+8.2f%% Rs. %,10.2f Rs. %,10.2f B:%-2d | A:%-2d%n",
-                s.getTicker(), s.getCompanyName(), s.getExchange(), s.getCurrentPrice(),
-                s.getPercentChange(), s.getDayHigh(), s.getDayLow(),
-                book.getBuyOrderCount(), book.getSellOrderCount());
-        }
-        System.out.println("==========================================================================================================");
-    }
-
-    private static void handleMarketDepth(Scanner scanner, OrderBookManager bookManager, Map<String, Stock> quotes) {
-        System.out.print("\nEnter Stock Ticker [Default: RELIANCE]: ");
-        if (!scanner.hasNextLine()) return;
-        String line = scanner.nextLine().trim().toUpperCase();
-        String ticker = line.isEmpty() ? "RELIANCE" : line;
-
-        if (!bookManager.hasStock(ticker)) {
-            System.out.println("Error: Ticker '" + ticker + "' is not registered.");
-            return;
-        }
-
-        OrderBook book = bookManager.getOrderBook(ticker);
-        Stock stock = quotes.get(ticker);
-        System.out.println("\n================ LEVEL-2 ORDER BOOK: " + ticker + " ================");
-        System.out.printf("Live Price: Rs. %,.2f | Volume: %,d%n",
-            (stock != null ? stock.getCurrentPrice() : 0.0), (stock != null ? stock.getVolume() : 0));
-        System.out.println("----------------------------------------------------------------");
-        System.out.println("BIDS (Buy Orders - Max-Heap):");
-        List<BuyOrder> bids = book.getTopBids(5);
-        if (bids.isEmpty()) System.out.println("  (No resting bids)");
-        for (BuyOrder b : bids) {
-            System.out.printf("  [%s] %d shares @ Rs. %,.2f%n", b.getOrderId(), b.getRemainingQuantity(), b.getLimitPrice());
-        }
-
-        System.out.println("\nASKS (Sell Orders - Min-Heap):");
-        List<SellOrder> asks = book.getTopAsks(5);
-        if (asks.isEmpty()) System.out.println("  (No resting asks)");
-        for (SellOrder a : asks) {
-            System.out.printf("  [%s] %d shares @ Rs. %,.2f%n", a.getOrderId(), a.getRemainingQuantity(), a.getLimitPrice());
-        }
-        System.out.println("================================================================");
-    }
-
-    private static void handlePlaceOrder(Scanner scanner, User user, Portfolio portfolio, OrderType type,
-                                         OrderBookManager bookManager, OrderMatchingEngine engine,
-                                         Map<String, Stock> marketQuotes) {
-        System.out.printf("%n--- PLACE %s LIMIT ORDER ---%n", type);
-        System.out.print("Enter Stock Ticker (e.g. RELIANCE, TCS, INFY): ");
-        if (!scanner.hasNextLine()) return;
-        String ticker = scanner.nextLine().trim().toUpperCase();
-
-        if (!bookManager.hasStock(ticker)) {
-            System.out.println("Error: Ticker '" + ticker + "' is not registered.");
-            return;
-        }
-
-        Stock stock = marketQuotes.get(ticker);
-        double livePrice = (stock != null) ? stock.getCurrentPrice() : 1000.0;
-        System.out.printf("Selected: %s | Live Reference Price: Rs. %,.2f%n", ticker, livePrice);
-
-        int quantity = promptInt(scanner, "Enter Quantity (shares): ");
-        if (quantity <= 0) {
-            System.out.println("Error: Quantity must be a positive integer.");
-            return;
-        }
-
-        double limitPrice = promptDouble(scanner,
-            String.format("Enter Limit Price (Rs.) [Press Enter for live Rs. %,.2f]: ", livePrice), livePrice);
-        if (limitPrice <= 0.0) {
-            System.out.println("Error: Limit price must be a positive number.");
-            return;
-        }
-
-        if (type == OrderType.BUY) {
-            double requiredMargin = quantity * limitPrice;
-            if (user.getCashBalance() < requiredMargin) {
-                System.out.printf("Order Rejected: Insufficient Funds. Required: Rs. %,.2f, Available: Rs. %,.2f%n",
-                    requiredMargin, user.getCashBalance());
-                return;
+        if ("1".equals(ch)) {
+            printReceipts("MY SETTLED TRADES (" + user.getUsername() + ")", settlementService.getReceiptsForUser(user.getUserId()));
+        } else if ("2".equals(ch)) {
+            String raw = prompt.readText("Enter Ticker: ");
+            if (raw != null) {
+                String ticker = raw.toUpperCase();
+                printReceipts("SETTLED TRADES FOR " + ticker, settlementService.getTransactionsByTicker(ticker));
             }
+        } else if ("3".equals(ch)) {
+            List<TransactionReceipt> all = settlementService.getTransactionLedger();
+            List<TransactionReceipt> recent = all.subList(Math.max(0, all.size() - 20), all.size());
+            printReceipts("RECENT MARKET TRADES", recent);
         } else {
-            PortfolioHolding holding = portfolio.getHolding(ticker);
-            int availableShares = (holding != null) ? holding.getQuantity() : 0;
-            if (availableShares < quantity) {
-                System.out.printf("Order Rejected: Insufficient Shares. Requested: %d, Available: %d%n",
-                    quantity, availableShares);
-                return;
-            }
-        }
-
-        orderCounter++;
-        String orderId = String.format("ORD-%s-%d", (type == OrderType.BUY ? "B" : "S"), orderCounter);
-
-        try {
-            Order order = (type == OrderType.BUY)
-                ? new BuyOrder(orderId, user.getUserId(), ticker, quantity, limitPrice)
-                : new SellOrder(orderId, user.getUserId(), ticker, quantity, limitPrice);
-
-            System.out.printf("Submitting: [%s] %s %d %s @ Rs. %,.2f...%n", orderId, type, quantity, ticker, limitPrice);
-            List<TransactionReceipt> receipts = engine.submitOrder(order);
-
-            if (receipts.isEmpty()) {
-                System.out.printf("[RESTING ORDER] Limit price (Rs. %,.2f) did not cross counterparty book. Order is sitting in the order book.%n", limitPrice);
-                System.out.printf("Current Cash Balance: Rs. %,.2f (Cash is only debited upon trade execution)%n", user.getCashBalance());
-            } else {
-                int filledQty = 0;
-                for (TransactionReceipt r : receipts) {
-                    filledQty += r.getExecutedQuantity();
-                    System.out.printf("==> TRADE EXECUTED! %d shares of %s matched @ Rs. %,.2f | Total: Rs. %,.2f (Receipt: %s)%n",
-                        r.getExecutedQuantity(), r.getTicker(), r.getExecutedPrice(), r.getTotalAmount(), r.getReceiptId());
-                    if (stock != null) {
-                        stock.updatePrice(r.getExecutedPrice());
-                        stock.addVolume(r.getExecutedQuantity());
-                    }
-                }
-
-                if (filledQty < quantity) {
-                    System.out.printf("==> Partial Fill! %d/%d shares filled. Remaining %d shares rest as %s.%n",
-                        filledQty, quantity, (quantity - filledQty), order.getStatus());
-                } else {
-                    System.out.printf("==> Complete Fill! All %d shares filled successfully.%n", quantity);
-                }
-                System.out.printf("==> Updated Cash Balance : Rs. %,.2f%n", user.getCashBalance());
-            }
-        } catch (TradeSimException e) {
-            System.out.println("Execution Error: " + e.getMessage());
+            System.out.println("[!] Invalid option.");
         }
     }
 
-    private static void handleAuditLedger(TradeSettlementService settlementService) {
-        List<TransactionReceipt> ledger = settlementService.getTransactionLedger();
-        System.out.println("\n=========================== AUDIT TRANSACTION LEDGER ===========================");
-        if (ledger.isEmpty()) {
-            System.out.println("No trades have settled yet.");
-        } else {
-            System.out.printf("%-14s %-10s %-8s %-14s %-16s %-28s %-12s <-> %-12s%n",
-                "Receipt ID", "Ticker", "Qty", "Price", "Total", "Execution Time", "Buy Order", "Sell Order");
-            System.out.println("-------------------------------------------------------------------------------------------------------------------");
-            for (TransactionReceipt r : ledger) {
-                System.out.printf("%-14s %-10s %-8d Rs. %,10.2f Rs. %,12.2f %-28s %-12s <-> %-12s%n",
-                    r.getReceiptId(), r.getTicker(), r.getExecutedQuantity(),
-                    r.getExecutedPrice(), r.getTotalAmount(), new Date(r.getExecutionTime()),
-                    r.getBuyOrderId(), r.getSellOrderId());
-            }
-            System.out.println("-------------------------------------------------------------------------------------------------------------------");
-            System.out.printf("Total Settled Trades: %d%n", ledger.size());
+    private void printReceipts(String title, List<TransactionReceipt> receipts) {
+        System.out.println("\n=== " + title + " ===");
+        if (receipts.isEmpty()) { System.out.println("  (No settled trades found)"); return; }
+
+        System.out.printf("%-11s %-11s %-7s %-12s %-10s %-14s %-24s%n",
+            "Receipt", "Ticker", "Qty", "Price", "Fee", "Total", "Time");
+        System.out.println("-----------------------------------------------------------------------------------------------");
+        for (TransactionReceipt r : receipts) {
+            System.out.printf("%-11s %-11s %-7d Rs. %,-8.2f Rs. %,-6.2f Rs. %,-10.2f %-24s%n",
+                r.getReceiptId(), r.getTicker(), r.getExecutedQuantity(),
+                r.getExecutedPrice(), r.getBrokerageFee(), r.getTotalAmount(), r.getExecutionDate());
         }
-        System.out.println("=================================================================================");
+        System.out.println("Total Displayed: " + receipts.size());
     }
 
-    private static User handleSwitchUser(Scanner scanner, TradeSettlementService settlementService, User activeUser) {
-        System.out.println("\n--- SWITCH TRADER ACCOUNT ---");
-        List<User> traders = new ArrayList<>();
-        for (User u : settlementService.getAllUsers().values()) {
-            if (!u.getUserId().equals("USR-MARKET")) {
-                traders.add(u);
-            }
-        }
-        for (int i = 0; i < traders.size(); i++) {
-            User u = traders.get(i);
-            String mark = u.getUserId().equals(activeUser.getUserId()) ? " (ACTIVE)" : "";
-            System.out.printf("  %d. %s [%s] - Cash: Rs. %,.2f%s%n", (i + 1), u.getUsername(), u.getUserId(), u.getCashBalance(), mark);
-        }
+    private void handleAccountMenu(User user, Portfolio portfolio) {
+        double netWorth = valuationService.calculateTotalNetWorth(user, portfolio, marketQuotes);
+        System.out.println("\n--- ACCOUNT & VIRTUAL FUNDS ---");
+        System.out.printf("Trader: %s [%s] | Cash: Rs. %,.2f | Reserved: Rs. %,.2f | Net Worth: Rs. %,.2f%n",
+            user.getUsername(), user.getUserId(), user.getCashBalance(), user.getReservedCash(), netWorth);
+        ConsolePrompt.printLines("  1. Deposit Virtual Paper Cash", "  0. Back");
 
-        int choice = promptInt(scanner, "Select Trader Option: ");
-        if (choice >= 1 && choice <= traders.size()) {
-            User selected = traders.get(choice - 1);
-            System.out.println("Switched active trader to: " + selected.getUsername());
-            return selected;
+        String ch = prompt.readText("Choice [0-1]: ");
+        if ("1".equals(ch)) {
+            double amt = prompt.readDouble("Enter Deposit Amount (Rs.): ", -1.0);
+            if (amt <= 0.0) { System.out.println("[!] Amount must be positive."); return; }
+            settlementService.depositFunds(user, amt);
+            System.out.printf("Deposited Rs. %,.2f! Updated Available Cash: Rs. %,.2f%n", amt, user.getCashBalance());
         }
-        System.out.println("Invalid selection. Keeping current trader.");
-        return activeUser;
     }
 
-    private static void handlePriceTick(Scanner scanner, Map<String, Stock> marketQuotes) {
-        System.out.print("\nEnter Stock Ticker to tick price [Default: RELIANCE]: ");
-        if (!scanner.hasNextLine()) return;
-        String line = scanner.nextLine().trim().toUpperCase();
-        String ticker = line.isEmpty() ? "RELIANCE" : line;
+    private void handleEngineControls() {
+        String botAction = engineCoordinator.isBotsPaused() ? "Resume" : "Pause";
+        String tickerAction = engineCoordinator.isTickerPaused() ? "Resume" : "Pause";
+        ConsolePrompt.printLines(
+            "\n--- ENGINE CONTROLS & THREAD LIFECYCLE ---",
+            "  1. " + botAction + " Background Trading Bots (wait/notifyAll)",
+            "  2. " + tickerAction + " Live NIFTY 50 Price Ticker (wait/notifyAll)",
+            "  3. Inspect Live Background Thread States & Priorities",
+            "  0. Back"
+        );
+        String ch = prompt.readText("Choice [0-3]: ");
 
-        Stock stock = marketQuotes.get(ticker);
-        if (stock == null) {
-            System.out.println("Error: Ticker '" + ticker + "' not found.");
-            return;
+        if ("1".equals(ch)) {
+            boolean paused = engineCoordinator.toggleBotsPaused();
+            System.out.println("Background Trading Bots are now: " + (paused ? "PAUSED (WAITING)" : "ACTIVE (NOTIFIED)"));
+        } else if ("2".equals(ch)) {
+            boolean paused = engineCoordinator.toggleTickerPaused();
+            System.out.println("Live NIFTY 50 Price Ticker is now: " + (paused ? "PAUSED (WAITING)" : "LIVE (NOTIFIED)"));
+        } else if ("3".equals(ch)) {
+            System.out.println("\n=== LIVE BACKGROUND THREAD LIFECYCLE ===");
+            for (String row : engineCoordinator.getThreadSnapshots()) System.out.println("  " + row);
         }
-
-        double newPrice = promptDouble(scanner,
-            String.format("Current Price of %s is Rs. %,.2f. Enter new price (or Enter for random +/- 1%% tick): ", ticker, stock.getCurrentPrice()),
-            -1.0);
-
-        if (newPrice <= 0.0) {
-            double pct = (Math.random() * 0.02) - 0.01;
-            newPrice = Math.round((stock.getCurrentPrice() * (1.0 + pct)) * 20.0) / 20.0;
-        }
-
-        double oldPrice = stock.getCurrentPrice();
-        stock.updatePrice(newPrice);
-        System.out.printf("Updated %s: Rs. %,.2f -> Rs. %,.2f (%+.2f%% from base Rs. %,.2f)%n",
-            ticker, oldPrice, newPrice, stock.getPercentChange(), stock.getBasePrice());
     }
 }

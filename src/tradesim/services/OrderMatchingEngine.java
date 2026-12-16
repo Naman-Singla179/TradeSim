@@ -139,14 +139,8 @@ public class OrderMatchingEngine {
                 double execPrice = counterparty.getLimitPrice();
                 int matchQty = Math.min(bid.getRemainingQuantity(), ask.getRemainingQuantity());
 
-                try {
-                    settlePair(book, bid, ask, matchQty, execPrice, receipts);
-                } catch (InsufficientFundsException e) {
-                    if (isMarketBuy) break;
-                    rejectAndRemove(book, bid);
-                } catch (InsufficientSharesException e) {
-                    if (!isMarketBuy) break;
-                    rejectAndRemove(book, ask);
+                if (!trySettleWithRejectionHandling(book, bid, ask, matchQty, execPrice, receipts, order)) {
+                    break;
                 }
             }
 
@@ -183,16 +177,29 @@ public class OrderMatchingEngine {
                     : bestAsk.getLimitPrice();
                 int matchQty = Math.min(bestBid.getRemainingQuantity(), bestAsk.getRemainingQuantity());
 
-                try {
-                    settlePair(book, bestBid, bestAsk, matchQty, execPrice, receipts);
-                } catch (InsufficientFundsException e) {
-                    rejectAndRemove(book, bestBid);
-                } catch (InsufficientSharesException e) {
-                    rejectAndRemove(book, bestAsk);
-                }
+                trySettleWithRejectionHandling(book, bestBid, bestAsk, matchQty, execPrice, receipts, null);
             }
         }
         return receipts;
+    }
+
+    /** Settles a matched pair and rejects/removes any failing resting order; returns false if aggressive market order itself fails. */
+    private boolean trySettleWithRejectionHandling(OrderBook book, BuyOrder bid, SellOrder ask,
+                                                   int matchQty, double execPrice,
+                                                   List<TransactionReceipt> receipts,
+                                                   Order aggressiveMarketOrder) {
+        try {
+            settlePair(book, bid, ask, matchQty, execPrice, receipts);
+            return true;
+        } catch (InsufficientFundsException e) {
+            if (aggressiveMarketOrder == bid) return false;
+            rejectAndRemove(book, bid);
+            return true;
+        } catch (InsufficientSharesException e) {
+            if (aggressiveMarketOrder == ask) return false;
+            rejectAndRemove(book, ask);
+            return true;
+        }
     }
 
     private Order peekOpenTop(OrderBook book, boolean buySide) {

@@ -1,127 +1,147 @@
-# TradeSim: Algorithmic Stock Market Paper Trading System
-**Course:** Programming in Java (25CSE0202)  
-**Milestone:** CE-III: Project Milestone Evaluation (Phase 1 Minimal Viable Product)  
-**Institution:** Chitkara University, School of Computing Science and Engineering  
+# TradeSim v2.0: NIFTY 50 Algorithmic Paper Trading & Strategy Simulator
+**Technology Stack:** Core Java 21, OOP, Collections Framework, Multithreading (`Thread`, `Runnable`, `synchronized`, `wait`/`notifyAll`), MySQL 8.0 JDBC (`mysql-connector-j`)
 
 ---
 
-## 1. Problem Statement (Evaluation Component 1 - 3 Marks)
+## 1. Problem Statement & Real-World Need
 
-### Context & Real-World Need
-Retail investors, engineering students, and algorithmic trading enthusiasts frequently face substantial financial risk when participating in live equity markets without practical experience. Live stock exchanges impose strict execution mechanics: double-sided Limit Order Books (LOB), continuous price-time priority (FIFO), and instantaneous margin/holding validation. 
+Retail investors and engineering students frequently enter equity markets without understanding live exchange mechanics: double-sided Limit Order Books (LOB), Price-Time priority (FIFO), Delivery (`CNC`) cash/share settlement, or how algorithmic strategies behave across historical market regimes.
 
-### Target Users & Problem Addressed
-Existing commercial stock simulators are often bloated, closed-source, or hide the underlying order-matching data structures behind simplified market orders. **TradeSim** addresses this gap by providing an open, highly educational, in-memory algorithmic paper trading platform built from first principles in Java. It enables students and traders to:
-1. Experience true Level-2 market depth with resting bids and asks.
-2. Understand atomic cash/share settlement and order-queue priorities.
-3. Track dynamic portfolio valuations and unrealized P&L without real financial exposure.
+**TradeSim v2.0** addresses this through an interactive, console-based Java trading platform backed by **MySQL persistence** and a **multithreaded simulation engine**:
+1. Register and log in securely to persistent **Delivery (CNC)** trading accounts across all **50 NIFTY 50 equities**.
+2. Inspect live Level-2 Order Book depth (Max-Heap Bids & Min-Heap Asks) while concurrent trading bots and a live ticker update prices in the background.
+3. Place **Limit**, **Market**, and **Stop-Loss** orders, cancel open orders, and inspect real-time portfolio net worth, unrealized/realized P&L, and NIFTY 50 sector performance.
+4. Simulate algorithmic strategies (**SMA Crossover**, **RSI Mean Reversion**, **Custom Dip/Target/Stop-Loss**) over **historical NSE candles stored in MySQL** or **live parallel market ticks**.
 
 ---
 
-## 2. Project Objectives & Scope (Evaluation Component 2 - 2 Marks)
+## 2. Project Objectives & Scope (Phase 1 vs. Completed v2.0)
 
-### Project Objectives
-- **Objective 1:** Implement a double-sided Limit Order Book (LOB) matching engine adhering to strict Price-Time priority.
-- **Objective 2:** Enforce pre-trade margin (cash) and position (shares) verification to prevent illegal trades.
-- **Objective 3:** Implement atomic trade settlement, generating immutable transaction receipts in an audit ledger.
-- **Objective 4:** Provide live dynamic portfolio valuation that recalculates net worth when market prices tick.
-
-### Scope Boundaries: Phase 1 (MVP) vs. Phase 2
-
-| Feature Area | Phase 1 (CE-III Milestone - Current MVP) | Phase 2 (Planned Post-Milestone) |
+| Feature Area | Phase 1 (MVP) | Completed TradeSim v2.0 |
 |---|---|---|
-| **Execution Engine** | Limit Orders (BUY/SELL) with resting orders & partial fills | Market Orders, Stop-Loss, IOC/GTC expiry |
-| **Order Book** | Paired `PriorityQueue` Max-Heap (Bids) & Min-Heap (Asks) | Multi-exchange order books & depth charting |
-| **Data Storage** | In-memory `HashMap` & `ArrayList` data structures | Database persistence (JDBC with MySQL/SQLite) & CSV export |
-| **User Management** | Predefined trader sessions (Alice & Bob) with instant switching | User authentication, password hashing, and login sessions |
-| **Interface** | Interactive, formatted command-line console application | Graphical User Interface (JavaFX/Swing Desktop Dashboard) |
-| **Market Data** | Simulated tick movements and manual price updates | Live market WebSocket feeds and automated trading bots |
+| **Equities Coverage** | 5 hardcoded NSE tickers | **All 50 NIFTY 50 stocks** seeded in MySQL with sector mapping |
+| **Order Execution** | Delivery (`CNC`) Limit Orders only | Delivery (`CNC`) **Limit, Market, Stop-Loss**, Cancel & Cancel-Newest Self-Trade Prevention |
+| **Concurrency** | Single-threaded main loop | `EngineCoordinator` managing 6 daemon `Thread`s, `wait()`/`notifyAll()` Producer–Consumer buffer & `synchronized` intrinsic locks |
+| **Persistence (JDBC)** | In-memory `HashMap` / `ArrayList` | **MySQL 8.0 JDBC** (`DatabaseManager` + 6 DAOs, full CRUD + atomic ACID transactions) |
+| **Authentication** | Hardcoded Alice / Bob switch | Persistent Register / Login with `SHA-256` salted password hashing |
+| **Strategy Simulation** | Manual price tick only | Historical NSE date-range backtester + live-tick simulator |
 
 ---
 
-## 3. Project Design & Prototype (Evaluation Component 3 - 9 Marks)
+## 3. Architecture, Data Flow & Major Modules
 
-### Package & Architecture Structure
-The application is organized into a modular 4-tier package architecture:
+### System Architecture & Data Flow
+```mermaid
+flowchart TD
+    UI["Console UI (Main.java)"] --> Auth["AuthService (SHA-256 + Session)"]
+    UI --> Match["OrderMatchingEngine (Price-Time FIFO + STP)"]
+    UI --> Sim["StrategySimulationService (SMA / RSI / Custom)"]
+    UI --> Val["PortfolioValuationService (P&L + TreeMap Sector Matrix)"]
 
-```
-src/tradesim/
-├── Main.java                          # Console UI, Menu Navigation & Demonstration Runner
-├── exceptions/                        # Domain Exception Hierarchy
-│   ├── TradeSimException.java          # Root unchecked exception (RuntimeException)
-│   ├── InsufficientFundsException.java # Thrown when buyer cash < margin required
-│   ├── InsufficientSharesException.java# Thrown when seller shares < order quantity
-│   ├── InvalidOrderException.java      # Thrown on non-positive quantity, price, or nulls
-│   ├── StockNotFoundException.java     # Thrown when querying an unregistered ticker
-│   └── UserNotFoundException.java      # Thrown when user/portfolio lookup fails
-├── models/                            # Data Models & Limit Order Book Structures
-│   ├── OrderType.java                  # Enum (BUY, SELL)
-│   ├── OrderStatus.java                # Enum (PENDING, PARTIALLY_FILLED, FILLED, CANCELLED, REJECTED)
-│   ├── Stock.java                      # Equities model with live/base prices, volume & high/low
-│   ├── User.java                       # Trader account entity with debit/credit balance operations
-│   ├── PortfolioHolding.java           # Position tracking with weighted average buy price & realized P&L
-│   ├── Portfolio.java                  # Container managing trader holdings via HashMap
-│   ├── Order.java                      # Abstract base order implementing Comparable<Order>
-│   ├── BuyOrder.java                   # Max-Heap priority (Highest Price first; tie-breaker: FIFO timestamp)
-│   ├── SellOrder.java                  # Min-Heap priority (Lowest Price first; tie-breaker: FIFO timestamp)
-│   ├── OrderBook.java                  # Paired PriorityQueue<BuyOrder> and PriorityQueue<SellOrder>
-│   └── TransactionReceipt.java         # Immutable settled trade record with microsecond timestamp
-└── services/                          # Algorithmic Business Logic Engine
-    ├── OrderBookManager.java           # Registry mapping stock tickers to OrderBooks
-    ├── TradeSettlementService.java     # Atomic debit/credit of funds & holdings + ledger recording
-    ├── OrderMatchingEngine.java        # Price-time matching, resting order price rule & partial fill handling
-    └── PortfolioValuationService.java  # Real-time stock valuation & P&L calculation without Stream API
+    Concurrency["EngineCoordinator (6 Daemon Threads)"] --> Ticker["MarketTickerTask (Live Volatility Ticks)"]
+    Concurrency --> Bots["TradingBotWorker x3 (Liquidity Bots)"]
+    Concurrency --> SL["StopLossMonitorTask (Trigger Watcher)"]
+    Concurrency --> Buffer["MarketEventBuffer (wait / notifyAll) -> NotificationHub"]
+
+    Ticker --> Match
+    Bots --> Match
+    SL --> Match
+
+    Match --> Settle["TradeSettlementService (Deadlock-Free Locks + ACID Commit)"]
+    Auth --> DAO["JDBC DAO Layer (User, Stock, Portfolio, Order, Transaction, HistoricalData)"]
+    Settle --> DAO
+    Sim --> DAO
+    DAO --> DB["MySQL 8.0 Database (tradesim: 7 Tables)"]
 ```
 
-### Application Flow & Core Functionality
-1. **Order Submission:** User submits a Limit Order (e.g., BUY 10 RELIANCE @ Rs. 2,900.00).
-2. **Pre-Trade Validation:** `TradeSettlementService` verifies cash margin for buys or share positions for sells; rejects invalid orders fast.
-3. **Queue Placement:** Order is routed to the ticker's `OrderBook` and enqueued in the respective `PriorityQueue`.
-4. **Matching Engine:**
-   - Evaluates `bestBid` vs. `bestAsk`.
-   - Matches when `bestBid.getLimitPrice() >= bestAsk.getLimitPrice()`.
-   - **Resting Order Rule:** The order that was already resting in the book dictates the execution price.
-   - **Partial Fill Rule:** Fills `Math.min(bidQty, askQty)`. The fully filled order is polled (`FILLED`); remaining quantity stays at queue head (`PARTIALLY_FILLED`).
-5. **Settlement & Audit:** Buyer cash is debited, seller cash is credited, holdings are updated, and an immutable `TransactionReceipt` is logged.
+### Order Lifecycle & End-to-End Flow
+1. **Authentication & Hydration:** [Main.java](src/tradesim/Main.java) connects to MySQL via [DatabaseManager.java](src/tradesim/config/DatabaseManager.java), seeds NIFTY 50 stocks and 90-day NSE reference candles if empty, reloads users/portfolios/open orders, and starts 6 daemon threads via [EngineCoordinator.java](src/tradesim/concurrency/EngineCoordinator.java).
+2. **Pre-Trade Delivery Check & Reservation:** Submitting a BUY order locks 100% cash (`qty * price + 0.05%` brokerage) in `User.reservedCash`; submitting a SELL order locks shares in `PortfolioHolding.reservedQuantity`.
+3. **Price-Time Matching:** [OrderMatchingEngine.java](src/tradesim/services/OrderMatchingEngine.java) acquires the stock's `OrderBook` monitor (`synchronized (book)`), matches crossing `BuyOrder` (Max-Heap) and `SellOrder` (Min-Heap) orders at the resting order's price, and prevents self-trades without wedging the book.
+4. **Atomic Settlement:** [TradeSettlementService.java](src/tradesim/services/TradeSettlementService.java) locks buyer and seller `User` objects in deterministic `userId` order (preventing deadlocks), updates balances/holdings/orders, and commits all updates + `TransactionReceipt` in one MySQL transaction (`setAutoCommit(false)` / `commit()` / `rollback()`).
+
+### Repository Structure & Major Modules (53 Java Files in `src/` + Test Suite + SQL/Config)
+```text
+├── db.properties.example                      # Template configuration (copy to db.properties)
+├── lib/
+│   └── mysql-connector-j-26.10.0.jar          # MySQL 8.0 JDBC Driver (git-ignored)
+├── sql/
+│   ├── schema.sql                             # 7 MySQL tables DDL (executed on startup)
+│   └── nifty50_seed.sql                       # All 50 NIFTY 50 constituent tickers
+├── test/tradesim/
+│   └── TradeSimTestSuite.java                 # Automated unit & integration test suite (10 test cases)
+└── src/tradesim/
+    ├── Main.java                              # Bootstrap, DB setup, auth gate, main menu & engine controls
+    ├── ui/                                    # ConsolePrompt, MarketConsole, OrderConsole, StrategyConsole
+    ├── config/DatabaseManager.java            # DriverManager, Connection factory, shared JDBC tx helper & schema bootstrap
+    ├── dao/                                   # UserDAO, StockDAO, PortfolioDAO, OrderDAO, TransactionDAO, HistoricalDataDAO
+    ├── concurrency/                           # EngineCoordinator, EngineControlMonitor, MarketEventBuffer,
+    │                                          # NotificationHub, MarketTickerTask, TradingBotWorker, StopLossMonitorTask
+    ├── strategy/                              # TradeSignal, TradingStrategy, SmaCrossoverStrategy,
+    │                                          # RsiStrategy, CustomRuleStrategy
+    ├── exceptions/                            # TradeSimException + 7 domain exceptions
+    ├── models/                                # OrderType, OrderStatus, OrderExecutionType, Stock, User,
+    │                                          # PortfolioHolding, Portfolio, Order, BuyOrder, SellOrder,
+    │                                          # StopLossOrder, OrderBook, TransactionReceipt,
+    │                                          # HistoricalCandle, SimulationReport
+    └── services/                              # AuthService, OrderBookManager, TradeSettlementService,
+                                               # OrderMatchingEngine, PortfolioValuationService,
+                                               # StrategySimulationService
+```
 
 ---
 
-## 4. Integration of All Course Concepts (Evaluation Component 4 - 6 Marks)
 
-The prototype strictly integrates core Object-Oriented Programming concepts from the course syllabus:
+## 4. Setup & Execution Guidance
 
-| Syllabus Concept | Implementation in TradeSim |
-|---|---|
-| **Classes, Objects & Constructors** | Encapsulated models (`Stock`, `User`, `PortfolioHolding`, `Order`) with private state and parameter validation. |
-| **Static Members** | `static int orderCounter` in `Main` and `static int receiptCounter` in `TradeSettlementService` for unique sequence IDs. |
-| **Inheritance & Abstraction** | `public abstract class Order` extended by `BuyOrder` and `SellOrder`. |
-| **Polymorphism & Interfaces** | `Order implements Comparable<Order>`, overriding `compareTo()` for heap ordering; overridden `toString()`. |
-| **String & StringBuilder** | Extensive string formatting and `StringBuilder` in `PortfolioValuationService` for tabular reports. |
-| **Custom Exceptions** | Hierarchical custom unchecked exceptions (`TradeSimException` $\rightarrow$ `InsufficientFundsException`, etc.) with `try-catch`. |
-| **Java Collections Framework** | - **`ArrayList`**: Dynamic lists of top bids, top asks, and transaction ledger entries.<br>- **`HashMap`**: Fast key-value lookups for registered stocks, order books, users, and holdings.<br>- **`PriorityQueue`**: Dual priority queues implementing LOB Max-Heap (Bids) and Min-Heap (Asks).<br>- **`Collections.sort()`**: Sorting order book depth snapshots based on `Comparable`. |
-| **Iterators & Loops** | Standard, clean `for` and `while` loops (strictly zero Stream API). |
+### Prerequisites
+* **JDK 21** (or JDK 17+)
+* **MySQL Server 8.0** running on `localhost:3306`
+* **MySQL Connector/J JAR** placed inside `lib/` (e.g., `lib/mysql-connector-j-26.10.0.jar`)
 
----
+### Step 1: Configure Database Credentials
+Copy [db.properties.example](db.properties.example) to `db.properties` and set your MySQL password *(or simply enter it when `Main` prompts on first startup)*:
+```properties
+db.url=jdbc:mysql://localhost:3306/tradesim?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata
+db.user=root
+db.password=YOUR_MYSQL_PASSWORD
+```
 
-## 5. Code Quality, Setup & Milestone Evidence (Evaluation Component 5 - 5 Marks)
-
-### Setup & Compilation
-
-#### Step 1: Compile All Java Classes
+### Step 2: Compile All Classes
 ```powershell
-& 'C:\Program Files\Java\jdk-21.0.11\bin\javac.exe' -encoding UTF-8 -d bin (Get-ChildItem -Path src -Filter *.java -Recurse).FullName
+New-Item -ItemType Directory -Force -Path bin | Out-Null
+$src = (Get-ChildItem -Path src -Filter *.java -Recurse).FullName
+& 'C:\Program Files\Java\jdk-21.0.11\bin\javac.exe' -encoding UTF-8 -Xlint:unchecked -cp "lib/*" -d bin $src
 ```
 
-#### Step 2: Run Interactive Console Paper Trading (MVP)
+### Step 3: Launch Interactive TradeSim Console
 ```powershell
-& 'C:\Program Files\Java\jdk-21.0.11\bin\java.exe' -cp bin tradesim.Main
+& 'C:\Program Files\Java\jdk-21.0.11\bin\java.exe' -cp "bin;lib/*" tradesim.Main
 ```
 
-### Verified Milestone Evidence (Interactive Console Paper Trading)
-The interactive console provides a complete end-to-end paper trading experience:
-1. **Market Watch & Level-2 Depth:** View live quotes across 5 NSE equities with resting bid/ask queues.
-2. **Instant Order Execution:** Placed BUY/SELL orders match against resting counterparties in real time.
-3. **Dynamic Balance & Position Updates:** Cash balance debits/credits automatically upon execution, and position holdings update immediately.
-4. **Resting Orders & Partial Fills:** Orders with limit prices that do not cross counterparties rest cleanly in the PriorityQueue books with status tracking.
-5. **Dynamic Portfolio Valuation:** Real-time Net Worth, invested capital, and unrealized P&L recalculate dynamically when market prices tick (strictly zero Stream API).
-6. **Audit Ledger:** Every settled trade is immutably recorded in the transaction ledger with unique receipt IDs and execution timestamps.
+### Step 4: Compile & Run Automated Test Suite (No DB Required)
+```powershell
+New-Item -ItemType Directory -Force -Path bin_test | Out-Null
+& 'C:\Program Files\Java\jdk-21.0.11\bin\javac.exe' -encoding UTF-8 -cp bin -d bin_test test\tradesim\TradeSimTestSuite.java
+& 'C:\Program Files\Java\jdk-21.0.11\bin\java.exe' -cp "bin;bin_test" tradesim.TradeSimTestSuite
+```
+
+---
+
+## 5. Verified Execution & Validation Evidence
+
+### Compilation & Static Checks
+* **Clean Build:** All **53 `.java` files** in `src/` compile cleanly with JDK `21.0.11` (`-Xlint:unchecked`), with zero errors and zero warnings.
+
+### Live MySQL 8.0 & Console End-to-End Verification
+* **MySQL Schema & Seeding:** Verified creation of all 7 tables (`users`, `stocks`, `portfolio_holdings`, `orders`, `transaction_ledger`, `nse_historical_data`, `simulation_reports`), 50 NIFTY 50 stocks, and 90-day NSE historical reference candles (`2026-08-06` to `2026-12-09`).
+* **End-to-End Console Flows:** Verified trader registration/login (`SHA-256`), Delivery (`CNC`) Limit/Market/Stop-Loss order placement, partial fills, order cancellation unlocking reserved cash/shares, `DELETE` CRUD (`deleteClosedOrdersForUser` and `deleteSimulationReport`), NIFTY 50 Sector Overview Matrix (`TreeMap` + 2D `String[][]`), Historical & Live-Tick strategy simulations, and background daemon thread lifecycle (`WAITING`/`TIMED_WAITING` pause/resume via `wait()`/`notifyAll()`).
+
+---
+
+## 6. Known Limitations & Future Scope
+
+1. **Reference NSE Data vs. Live Exchange Feed:** Historical reference data defaults to a seeded 90-day deterministic OHLCV dataset (anchored on NSE baseline prices) rather than scraping live NSE feeds; real historical NSE rows inserted directly into `nse_historical_data` work seamlessly.
+2. **Delivery (CNC) Only:** Intraday leveraged orders (`MIS`), short-selling without owned shares, and futures/options are intentionally out of scope.
+3. **Single-JVM Deployment & Console UI:** Runs as a local single-instance console terminal (`Scanner` + `System.out`) rather than a distributed multi-node server or graphical desktop/web dashboard.
+4. **In-Memory Book + Periodic Quote Sync:** Live `OrderBook` queues stay in memory for fast matching while open order states and settled trades persist immediately to MySQL; open `OrderBook`s hydrate back from `orders` on restart.

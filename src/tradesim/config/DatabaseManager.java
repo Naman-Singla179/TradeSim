@@ -9,14 +9,20 @@ import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
 import java.sql.Connection;
+import java.sql.Date;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.Calendar;
 import java.util.Properties;
 
 public class DatabaseManager {
+    /** Callback unit of work executed inside a single atomic JDBC transaction. */
+    public interface SqlTransaction {
+        void execute(Connection conn) throws SQLException;
+    }
     private static final String DEFAULT_URL =
         "jdbc:mysql://localhost:3306/tradesim?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Kolkata";
     private static final String CONFIG_FILE = "db.properties";
@@ -125,6 +131,36 @@ public class DatabaseManager {
     public static Connection getConnection() throws SQLException {
         ensureDriverLoaded();
         return DriverManager.getConnection(jdbcUrl, username, password);
+    }
+
+    /** Executes JDBC work inside an atomic commit/rollback transaction. */
+    public static void executeInTransaction(SqlTransaction work, String errorMessage) {
+        try (Connection conn = getConnection()) {
+            conn.setAutoCommit(false);
+            try {
+                work.execute(conn);
+                conn.commit();
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new DatabaseException(errorMessage + ": " + e.getMessage(), e);
+        }
+    }
+
+    public static Date addDays(Date base, int deltaDays) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTime(base);
+        if (deltaDays != 0) {
+            cal.add(Calendar.DAY_OF_MONTH, deltaDays);
+        }
+        return toSqlDate(cal);
+    }
+
+    public static Date toSqlDate(Calendar cal) {
+        return Date.valueOf(String.format("%04d-%02d-%02d",
+            cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH)));
     }
 
     public static void initializeSchema() {
