@@ -12,6 +12,11 @@ public class Stock {
     private long volume;
     private double volatility;
 
+    public Stock(String ticker, String companyName, String exchange, double initialPrice) {
+        this(ticker, companyName, exchange, "NIFTY 50",
+             initialPrice, initialPrice, initialPrice, initialPrice, 0L, 0.015);
+    }
+
     public Stock(String ticker, String companyName, String exchange, String sector,
                  double basePrice, double currentPrice, double dayHigh, double dayLow,
                  long volume, double volatility) {

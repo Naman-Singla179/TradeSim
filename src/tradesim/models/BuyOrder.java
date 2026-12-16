@@ -2,6 +2,10 @@ package tradesim.models;
 
 public class BuyOrder extends Order {
 
+    public BuyOrder(String orderId, String userId, String ticker, int quantity, double limitPrice) {
+        this(orderId, userId, ticker, OrderExecutionType.LIMIT, quantity, limitPrice);
+    }
+
     public BuyOrder(String orderId, String userId, String ticker, OrderExecutionType executionType,
                     int quantity, double limitPrice) {
         super(orderId, userId, ticker, OrderType.BUY, executionType, quantity, limitPrice);
