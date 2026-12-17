@@ -12,81 +12,109 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
+/**
+ * Handles MySQL database operations (seeding, loading, updating quotes) for the "stocks" table.
+ */
 public class StockDAO {
 
+    private static final String QUOTE_UPDATE_SQL =
+        "UPDATE stocks SET current_price = ?, day_high = ?, day_low = ?, volume = ? WHERE ticker = ?";
+
+    /**
+     * Checks whether the "stocks" table is empty, and if so, inserts all 50 NIFTY 50 stocks
+     * inside a single JDBC batch transaction.
+     */
     public void seedNifty50IfEmpty() {
         String countSql = "SELECT COUNT(*) FROM stocks";
+
         try (Connection conn = DatabaseManager.getConnection();
              PreparedStatement countPs = conn.prepareStatement(countSql);
              ResultSet rs = countPs.executeQuery()) {
+
             if (rs.next() && rs.getInt(1) > 0) {
-                return;
+                return; // Stocks already exist in MySQL
             }
         } catch (SQLException e) {
             throw new DatabaseException("Failed to check stocks count: " + e.getMessage(), e);
         }
 
-        final List<Stock> nifty50 = createDefaultNifty50Catalog();
-        final String insertSql = "INSERT IGNORE INTO stocks " +
+        List<Stock> nifty50 = createDefaultNifty50Catalog();
+        String insertSql = "INSERT IGNORE INTO stocks " +
             "(ticker, company_name, exchange, sector, base_price, current_price, day_high, day_low, volume, volatility) " +
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
-        DatabaseManager.executeInTransaction(new DatabaseManager.SqlTransaction() {
-            @Override
-            public void execute(Connection conn) throws SQLException {
-                try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
-                    for (Stock s : nifty50) {
-                        ps.setString(1, s.getTicker());
-                        ps.setString(2, s.getCompanyName());
-                        ps.setString(3, s.getExchange());
-                        ps.setString(4, s.getSector());
-                        ps.setDouble(5, s.getBasePrice());
-                        ps.setDouble(6, s.getCurrentPrice());
-                        ps.setDouble(7, s.getDayHigh());
-                        ps.setDouble(8, s.getDayLow());
-                        ps.setLong(9, s.getVolume());
-                        ps.setDouble(10, s.getVolatility());
-                        ps.addBatch();
-                    }
-                    ps.executeBatch();
+        try (Connection conn = DatabaseManager.getConnection()) {
+            conn.setAutoCommit(false); // Begin transaction
+
+            try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
+                for (Stock stock : nifty50) {
+                    ps.setString(1, stock.getTicker());
+                    ps.setString(2, stock.getCompanyName());
+                    ps.setString(3, stock.getExchange());
+                    ps.setString(4, stock.getSector());
+                    ps.setDouble(5, stock.getBasePrice());
+                    ps.setDouble(6, stock.getCurrentPrice());
+                    ps.setDouble(7, stock.getDayHigh());
+                    ps.setDouble(8, stock.getDayLow());
+                    ps.setLong(9, stock.getVolume());
+                    ps.setDouble(10, stock.getVolatility());
+                    ps.addBatch();
                 }
+                ps.executeBatch();
+                conn.commit(); // Commit all 50 rows together
+            } catch (SQLException e) {
+                conn.rollback(); // Rollback if batch fails
+                throw e;
             }
-        }, "Failed to seed NIFTY 50 stocks");
+        } catch (SQLException e) {
+            throw new DatabaseException("Failed to seed NIFTY 50 stocks: " + e.getMessage(), e);
+        }
     }
 
+    /**
+     * Loads all stocks from the "stocks" table ordered alphabetically by ticker.
+     */
     public List<Stock> loadAllStocks() {
-        String sql = "SELECT ticker, company_name, exchange, sector, base_price, current_price, day_high, day_low, volume, volatility " +
+        String sql = "SELECT ticker, company_name, exchange, sector, base_price, " +
+                     "current_price, day_high, day_low, volume, volatility " +
                      "FROM stocks ORDER BY ticker ASC";
-        List<Stock> list = new ArrayList<>();
+        List<Stock> stocks = new ArrayList<>();
+
         try (Connection conn = DatabaseManager.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
+
             while (rs.next()) {
-                list.add(new Stock(
-                    rs.getString("ticker"),
-                    rs.getString("company_name"),
-                    rs.getString("exchange"),
-                    rs.getString("sector"),
-                    rs.getDouble("base_price"),
-                    rs.getDouble("current_price"),
-                    rs.getDouble("day_high"),
-                    rs.getDouble("day_low"),
-                    rs.getLong("volume"),
-                    rs.getDouble("volatility")
-                ));
+                String ticker = rs.getString("ticker");
+                String companyName = rs.getString("company_name");
+                String exchange = rs.getString("exchange");
+                String sector = rs.getString("sector");
+                double basePrice = rs.getDouble("base_price");
+                double currentPrice = rs.getDouble("current_price");
+                double dayHigh = rs.getDouble("day_high");
+                double dayLow = rs.getDouble("day_low");
+                long volume = rs.getLong("volume");
+                double volatility = rs.getDouble("volatility");
+
+                Stock stock = new Stock(
+                    ticker, companyName, exchange, sector,
+                    basePrice, currentPrice, dayHigh, dayLow, volume, volatility
+                );
+                stocks.add(stock);
             }
-            return list;
+            return stocks;
         } catch (SQLException e) {
             throw new DatabaseException("Failed to load NIFTY 50 stocks: " + e.getMessage(), e);
         }
     }
 
-    private static final String QUOTE_UPDATE_SQL =
-        "UPDATE stocks SET current_price = ?, day_high = ?, day_low = ?, volume = ? WHERE ticker = ?";
-
+    /**
+     * Updates live price, day high/low, and volume for a single stock in MySQL.
+     */
     public void updateStockQuote(Stock stock) {
         try (Connection conn = DatabaseManager.getConnection();
              PreparedStatement ps = conn.prepareStatement(QUOTE_UPDATE_SQL)) {
+
             bindQuoteUpdate(ps, stock);
             ps.executeUpdate();
         } catch (SQLException e) {
@@ -94,30 +122,45 @@ public class StockDAO {
         }
     }
 
-    public void updateAllQuotes(final Collection<Stock> stocks) {
-        if (stocks == null || stocks.isEmpty()) return;
-        DatabaseManager.executeInTransaction(new DatabaseManager.SqlTransaction() {
-            @Override
-            public void execute(Connection conn) throws SQLException {
-                try (PreparedStatement ps = conn.prepareStatement(QUOTE_UPDATE_SQL)) {
-                    for (Stock s : stocks) {
-                        bindQuoteUpdate(ps, s);
-                        ps.addBatch();
-                    }
-                    ps.executeBatch();
+    /**
+     * Updates quotes for multiple stocks at once using JDBC batching inside a transaction.
+     */
+    public void updateAllQuotes(Collection<Stock> stocks) {
+        if (stocks == null || stocks.isEmpty()) {
+            return;
+        }
+
+        try (Connection conn = DatabaseManager.getConnection()) {
+            conn.setAutoCommit(false); // Begin transaction
+
+            try (PreparedStatement ps = conn.prepareStatement(QUOTE_UPDATE_SQL)) {
+                for (Stock stock : stocks) {
+                    bindQuoteUpdate(ps, stock);
+                    ps.addBatch();
                 }
+                ps.executeBatch();
+                conn.commit();
+            } catch (SQLException e) {
+                conn.rollback();
+                throw e;
             }
-        }, "Failed to batch-update stock quotes");
+        } catch (SQLException e) {
+            throw new DatabaseException("Failed to batch-update stock quotes: " + e.getMessage(), e);
+        }
     }
 
-    private void bindQuoteUpdate(PreparedStatement ps, Stock s) throws SQLException {
-        ps.setDouble(1, s.getCurrentPrice());
-        ps.setDouble(2, s.getDayHigh());
-        ps.setDouble(3, s.getDayLow());
-        ps.setLong(4, s.getVolume());
-        ps.setString(5, s.getTicker());
+    // Fills the 5 placeholders in QUOTE_UPDATE_SQL for one Stock.
+    private void bindQuoteUpdate(PreparedStatement ps, Stock stock) throws SQLException {
+        ps.setDouble(1, stock.getCurrentPrice());
+        ps.setDouble(2, stock.getDayHigh());
+        ps.setDouble(3, stock.getDayLow());
+        ps.setLong(4, stock.getVolume());
+        ps.setString(5, stock.getTicker());
     }
 
+    /**
+     * Builds the default catalog of 50 NIFTY 50 stocks with initial prices and sectors.
+     */
     public static List<Stock> createDefaultNifty50Catalog() {
         List<Stock> list = new ArrayList<>();
         addNifty(list, "RELIANCE",   "Reliance Industries Ltd",           "Energy",         2900.00, 0.014);

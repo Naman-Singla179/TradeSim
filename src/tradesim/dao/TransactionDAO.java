@@ -11,12 +11,22 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Handles MySQL database operations for the "transaction_ledger" table.
+ */
 public class TransactionDAO {
 
+    /**
+     * Inserts a settled trade receipt using an existing transaction connection.
+     * Accepting Connection lets TradeSettlementService commit this receipt together
+     * with buyer/seller balance and portfolio updates.
+     */
     public void insertReceipt(Connection conn, TransactionReceipt receipt) throws SQLException {
-        String sql = "INSERT INTO transaction_ledger (receipt_id, buy_order_id, sell_order_id, buyer_user_id, seller_user_id, " +
+        String sql = "INSERT INTO transaction_ledger " +
+                     "(receipt_id, buy_order_id, sell_order_id, buyer_user_id, seller_user_id, " +
                      "ticker, executed_qty, executed_price, brokerage_fee, total_amount, execution_time) " +
                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setString(1, receipt.getReceiptId());
             ps.setString(2, receipt.getBuyOrderId());
@@ -33,34 +43,46 @@ public class TransactionDAO {
         }
     }
 
+    /**
+     * Loads all settled trade receipts from the ledger, sorted oldest to newest.
+     */
     public List<TransactionReceipt> loadAllReceipts() {
         String sql = "SELECT receipt_id, buy_order_id, sell_order_id, buyer_user_id, seller_user_id, " +
                      "ticker, executed_qty, executed_price, brokerage_fee, execution_time " +
                      "FROM transaction_ledger ORDER BY execution_time ASC";
-        List<TransactionReceipt> list = new ArrayList<>();
+        List<TransactionReceipt> receipts = new ArrayList<>();
+
         try (Connection conn = DatabaseManager.getConnection();
              PreparedStatement ps = conn.prepareStatement(sql);
              ResultSet rs = ps.executeQuery()) {
+
             while (rs.next()) {
-                list.add(new TransactionReceipt(
-                    rs.getString("receipt_id"),
-                    rs.getString("buy_order_id"),
-                    rs.getString("sell_order_id"),
-                    rs.getString("buyer_user_id"),
-                    rs.getString("seller_user_id"),
-                    rs.getString("ticker"),
-                    rs.getInt("executed_qty"),
-                    rs.getDouble("executed_price"),
-                    rs.getDouble("brokerage_fee"),
-                    rs.getLong("execution_time")
-                ));
+                String receiptId = rs.getString("receipt_id");
+                String buyOrderId = rs.getString("buy_order_id");
+                String sellOrderId = rs.getString("sell_order_id");
+                String buyerUserId = rs.getString("buyer_user_id");
+                String sellerUserId = rs.getString("seller_user_id");
+                String ticker = rs.getString("ticker");
+                int executedQty = rs.getInt("executed_qty");
+                double executedPrice = rs.getDouble("executed_price");
+                double brokerageFee = rs.getDouble("brokerage_fee");
+                long executionTime = rs.getLong("execution_time");
+
+                TransactionReceipt receipt = new TransactionReceipt(
+                    receiptId, buyOrderId, sellOrderId, buyerUserId, sellerUserId,
+                    ticker, executedQty, executedPrice, brokerageFee, executionTime
+                );
+                receipts.add(receipt);
             }
-            return list;
+            return receipts;
         } catch (SQLException e) {
             throw new DatabaseException("Failed to load transaction ledger: " + e.getMessage(), e);
         }
     }
 
+    /**
+     * Returns the highest numeric suffix among existing receipts (e.g., 1005 for "RCP-1005").
+     */
     public int getMaxNumericReceiptId() {
         return DatabaseManager.getMaxNumericId("SELECT receipt_id FROM transaction_ledger", "RCP-", 1000, "max receipt ID");
     }
